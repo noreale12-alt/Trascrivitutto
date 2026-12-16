@@ -13,11 +13,11 @@ import requests
 
 from .exporters import paragraphs
 from .pipeline import TranscriptResult
-from .transcriber import request_with_retry
+from .transcriber import remove_loops, request_with_retry
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 REFINE_MODEL = "llama-3.3-70b-versatile"
-BATCH_CHARS = 3000
+BATCH_CHARS = 1500
 
 SYSTEM_PROMPT = """Sei un correttore di trascrizioni automatiche. Ricevi blocchi di testo \
 numerati come ⟦1⟧, ⟦2⟧, … trascritti da una registrazione parlata.
@@ -25,14 +25,33 @@ Per ogni blocco correggi SOLO:
 - parole tagliate o incomplete quando il contesto rende ovvia la parola giusta \
 (es. "dell che scorre all" → "dell'acqua che scorre all'interno"; "pi" → "più");
 - parole riconosciute male in modo evidente (es. "istintore" → "estintore");
-- punteggiatura, maiuscole, accenti e apostrofi.
+- punteggiatura (punti a fine frase; virgole solo dove servono davvero, mai tra ogni parola), \
+maiuscole, accenti e apostrofi.
 Puoi dividere un blocco molto lungo in più paragrafi lasciando una riga vuota.
-NON riassumere, NON togliere frasi, NON aggiungere informazioni, NON cambiare lo stile parlato.
+NON riassumere, NON togliere frasi o parole, NON aggiungere informazioni, NON ripetere frasi, \
+NON sostituire parole corrette con altre (es. non cambiare "sala" in "stalla"), NON cambiare lo stile parlato.
 Se non sei sicuro di una correzione, lascia il testo com'è.
 Rispondi nella stessa lingua del testo, restituendo TUTTI i blocchi con gli stessi \
 marcatori ⟦n⟧ e nient'altro."""
 
 MARK = re.compile(r"⟦(\d+)⟧")
+WORD = re.compile(r"[\wàèéìòóù]+", re.IGNORECASE)
+
+
+def _is_safe(original: str, new: str) -> bool:
+    """Accetta la correzione solo se è davvero una correzione, non una riscrittura."""
+    from difflib import SequenceMatcher
+
+    if not (0.85 <= len(new) / max(1, len(original)) <= 1.35):
+        return False
+    if len(remove_loops(new)) < len(new) * 0.95:  # l'AI ha creato ripetizioni
+        return False
+    a = [w.lower() for w in WORD.findall(original)]
+    b = [w.lower() for w in WORD.findall(new)]
+    sm = SequenceMatcher(None, a, b, autojunk=False)
+    # quasi tutte le parole originali devono restare (le parole tagliate contano come cambiate)
+    kept = sum(bl.size for bl in sm.get_matching_blocks())
+    return kept >= 0.8 * len(a) and sm.ratio() >= 0.8
 
 
 def _batches(paras: list[tuple[float, str]]) -> list[list[int]]:
@@ -117,7 +136,7 @@ def refine_result(
             start, original = paras[i]
             new = fixed.get(n)
             # sicurezza: se il testo cambia troppo di lunghezza, tieni l'originale
-            if not new or not (0.75 <= len(new) / max(1, len(original)) <= 1.4):
+            if not new or not _is_safe(original, new):
                 refined.append((start, original))
                 continue
             for piece in re.split(r"\n\s*\n", new):

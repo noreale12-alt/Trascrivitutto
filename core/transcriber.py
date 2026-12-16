@@ -1,6 +1,7 @@
 """Motori di trascrizione: Whisper locale (gratis, senza limiti), Groq e OpenAI."""
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,11 +26,39 @@ LOCAL_MODELS = ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"]
 
 _model_cache: dict = {}
 
-# Breve testo d'esempio: aiuta Whisper con accenti, apostrofi e punteggiatura.
-PROMPTS = {
-    "it": "Ecco la trascrizione, con punteggiatura corretta, di una registrazione in italiano. "
-          "Perché, più, può, è, città, l'acqua, all'interno, dell'incendio, c'è, quell'estintore.",
-}
+# frase di 2-8 parole ripetuta 3+ volte, oppure parola singola ripetuta 5+ volte
+LOOP_PHRASE = re.compile(r"\b((?:\S+\s+){1,7}\S+?)(?:[\s,.;]+\1\b){2,}", re.IGNORECASE)
+LOOP_WORD = re.compile(r"\b(\w+)(?:[\s,.;]+\1\b){4,}", re.IGNORECASE)
+
+
+def remove_loops(text: str) -> str:
+    """Elimina le frasi ripetute in loop, tipiche di Whisper
+    (es. "di un estintore, di un estintore, di un estintore")."""
+    prev = None
+    while prev != text:
+        prev = text
+        text = LOOP_PHRASE.sub(r"\1", text)
+        text = LOOP_WORD.sub(r"\1", text)
+    return text
+
+
+def clean_segments(segs: list[Segment]) -> list[Segment]:
+    """Toglie i loop dentro i segmenti e i segmenti identici ripetuti di fila."""
+    out: list[Segment] = []
+    repeats = 0
+    for s in segs:
+        text = remove_loops(s.text).strip()
+        if not text:
+            continue
+        if out and text.lower() == out[-1].text.lower():
+            repeats += 1
+            if repeats >= 1:
+                out[-1] = Segment(out[-1].start, s.end, out[-1].text)
+                continue
+        else:
+            repeats = 0
+        out.append(Segment(s.start, s.end, text))
+    return out
 
 
 def request_with_retry(send, attempts: int = 8) -> requests.Response:
@@ -162,8 +191,6 @@ class OpenAICompatible:
         data = {"model": self.model, "response_format": "verbose_json", "temperature": "0"}
         if language:
             data["language"] = language
-            if language in PROMPTS:
-                data["prompt"] = PROMPTS[language]
         mime = self.MIME.get(path.suffix.lower(), "application/octet-stream")
 
         def send():

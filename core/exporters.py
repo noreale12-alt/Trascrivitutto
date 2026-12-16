@@ -187,4 +187,8 @@ def export_all(res: TranscriptResult, formats: list[str], timestamps: bool = Fal
     for key in formats:
         _label, fn, ext, _mime = FORMATS[key]
         out[f"{safe}.{ext}"] = fn(res, timestamps)
+    if res.refined:
+        # copia di sicurezza: il testo originale, prima della rifinitura AI
+        raw = "\n\n".join(t for _s, t in paragraphs(res, use_refined=False))
+        out[f"{safe} - originale.txt"] = (raw + "\n").encode("utf-8")
     return out

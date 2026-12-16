@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from .audio import choose_quality, compress_audio, probe_duration, split_audio
-from .transcriber import Segment, get_engine
+from .transcriber import Segment, clean_segments, get_engine
 
 
 @dataclass
@@ -91,6 +91,7 @@ def transcribe_file(path: Path, opts: JobOptions, progress: Progress | None = No
             for s in segs:
                 all_segments.append(Segment(s.start + offset, s.end + offset, s.text))
 
+        all_segments = clean_segments(all_segments)
         progress(1.0, "Completato")
         return TranscriptResult(
             title=title or path.stem,
