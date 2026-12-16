@@ -41,6 +41,8 @@ ATTENZIONE AL SIGNIFICATO: non trasformare mai una parola nel suo contrario \
 (es. "incompestibile" è quasi certamente "un combustibile", NON "incombustibile"; \
 "infiammabile" resta "infiammabile"). Non sostituire una parola con un'altra solo \
 perché suona simile, se cambia il senso tecnico della frase.
+Mantieni i termini tecnici usati da chi parla (es. "anidride carbonica" resta così, \
+non diventa "diossido di carbonio"; "acqua" non diventa "fluido").
 Scrivi solo testo semplice: niente grassetto, asterischi, titoli o elenchi.
 Rispondi nella stessa lingua del testo, restituendo TUTTI i blocchi con gli stessi \
 marcatori ⟦n⟧ e nient'altro."""
@@ -110,6 +112,38 @@ def _call(api_key: str, model: str, user_text: str, max_tokens: int) -> str:
             raise ModelUnavailable(msg) from e
         raise
     return data["choices"][0]["message"].get("content") or ""
+
+
+# Parole il cui significato è l'opposto di una parola simile: se l'AI le introduce
+# e chi parla non le ha dette, vengono segnalate da verificare.
+RISKY_WORDS = re.compile(
+    r"\b(incombustibil\w*|ininfiammabil\w*|non\s+infiammabil\w*|non\s+combustibil\w*|"
+    r"non\s+tossic\w*|atossic\w*|innocu\w*|non\s+pericolos\w*|"
+    r"non\s+conduttiv\w*|isolant\w*|vietat\w*|obbligatori\w*|consentit\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def flag_risky(original: str, new: str) -> str:
+    """Se il testo corretto contiene una parola 'pericolosa' che non c'era nell'originale,
+    la segnala tra parentesi quadre con la parola sentita nell'audio."""
+    from difflib import get_close_matches
+
+    orig_low = original.lower()
+    orig_words = WORD.findall(orig_low)
+
+    def mark(m: re.Match) -> str:
+        word = m.group(0)
+        if word.lower() in orig_low:
+            return word
+        target = word.lower().split()[-1]
+        cands = get_close_matches(target, orig_words, n=4, cutoff=0.6)
+        same_start = [c for c in cands if c[:2] == target[:2]]
+        heard = (same_start or cands or [None])[0]
+        hint = f"nell'audio: «{heard}»" if heard else "non detto nell'audio"
+        return f"{word} [⚠️ da verificare, {hint}]"
+
+    return RISKY_WORDS.sub(mark, new)
 
 
 def _clean(text: str) -> str:
@@ -185,7 +219,7 @@ def refine_result(
                     except Exception:
                         retry = None
                 if retry and _is_safe(original, retry):
-                    new = retry
+                    new = flag_risky(original, retry)
                 else:
                     stats["scartati"] += 1
                     refined.append((start, original))
@@ -195,6 +229,7 @@ def refine_result(
                     if piece.strip():
                         refined.append((start, piece.strip()))
             else:
+                new = flag_risky(original, new)
                 stats["corretti"] += 1
                 for piece in re.split(r"\n\s*\n", new):
                     if piece.strip():
@@ -216,4 +251,8 @@ def refine_result(
         summary += f", {stats['scartati']} lasciati com'erano perché l'AI li cambiava troppo"
     if stats["non_elaborati"]:
         summary += f", {stats['non_elaborati']} non elaborati"
+    flagged = sum(t.count("[⚠️ da verificare") for _s, t in refined)
+    if flagged:
+        notes.insert(0, f"⚠️ {flagged} parole segnate con [⚠️ da verificare]: l'AI potrebbe aver "
+                        "cambiato il significato. Controllale ascoltando l'audio.")
     return [summary + "."] + notes
