@@ -17,7 +17,12 @@ from .transcriber import remove_loops, request_with_retry
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 # In ordine di preferenza: se uno ha esaurito il limite gratuito si passa al successivo.
-REFINE_MODELS = ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "llama-3.1-8b-instant"]
+REFINE_MODELS = [
+    "openai/gpt-oss-120b",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "openai/gpt-oss-20b",
+    "llama-3.1-8b-instant",
+]
 BATCH_CHARS = 1500
 
 SYSTEM_PROMPT = """Sei un correttore di trascrizioni automatiche. Ricevi blocchi di testo \
@@ -32,6 +37,11 @@ Puoi dividere un blocco molto lungo in più paragrafi lasciando una riga vuota.
 NON riassumere, NON togliere frasi o parole, NON aggiungere informazioni, NON ripetere frasi, \
 NON sostituire parole corrette con altre (es. non cambiare "sala" in "stalla"), NON cambiare lo stile parlato.
 Se non sei sicuro di una correzione, lascia il testo com'è.
+ATTENZIONE AL SIGNIFICATO: non trasformare mai una parola nel suo contrario \
+(es. "incompestibile" è quasi certamente "un combustibile", NON "incombustibile"; \
+"infiammabile" resta "infiammabile"). Non sostituire una parola con un'altra solo \
+perché suona simile, se cambia il senso tecnico della frase.
+Scrivi solo testo semplice: niente grassetto, asterischi, titoli o elenchi.
 Rispondi nella stessa lingua del testo, restituendo TUTTI i blocchi con gli stessi \
 marcatori ⟦n⟧ e nient'altro."""
 
@@ -102,8 +112,15 @@ def _call(api_key: str, model: str, user_text: str, max_tokens: int) -> str:
     return data["choices"][0]["message"].get("content") or ""
 
 
+def _clean(text: str) -> str:
+    text = re.sub(r"\*\*|__|(?<!\w)\*(?!\s)|(?<!\s)\*(?!\w)", "", text)
+    text = text.replace("\u2019", "'").replace("\u2018", "'")
+    text = text.replace("\u201c", '"').replace("\u201d", '"').replace("\u2011", "-")
+    return text
+
+
 def _parse(output: str, expected: list[int]) -> dict[int, str]:
-    parts = MARK.split(output)
+    parts = MARK.split(_clean(output))
     found: dict[int, str] = {}
     for k in range(1, len(parts) - 1, 2):
         try:
@@ -158,8 +175,25 @@ def refine_result(
                 stats["non_elaborati"] += 1
                 refined.append((start, original))
             elif not _is_safe(original, new):
-                stats["scartati"] += 1
-                refined.append((start, original))
+                # secondo tentativo con il paragrafo da solo
+                retry = None
+                if models:
+                    try:
+                        out = _call(api_key, models[0], f"⟦1⟧\n{original}",
+                                    max_tokens=min(8000, len(original) // 2 + 500))
+                        retry = _parse(out, [1]).get(1)
+                    except Exception:
+                        retry = None
+                if retry and _is_safe(original, retry):
+                    new = retry
+                else:
+                    stats["scartati"] += 1
+                    refined.append((start, original))
+                    continue
+                stats["corretti"] += 1
+                for piece in re.split(r"\n\s*\n", new):
+                    if piece.strip():
+                        refined.append((start, piece.strip()))
             else:
                 stats["corretti"] += 1
                 for piece in re.split(r"\n\s*\n", new):
