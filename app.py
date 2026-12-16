@@ -165,14 +165,14 @@ if st.button("▶️ Avvia trascrizione", type="primary",
                         path, opts, title=title,
                         progress=lambda f, m: bar.progress(min(max(f * share, 0.0), 1.0), text=m),
                     )
+                    notes: list[str] = []
                     if refine_on:
-                        for w in refine_result(
+                        notes = refine_result(
                             res, refine_key,
                             lambda f, m: bar.progress(min(max(0.75 + 0.25 * f, 0.0), 1.0), text=m),
-                        ):
-                            st.warning(w)
+                        )
                     files = export_all(res, formats, timestamps)
-                    results.append({"title": title, "text": res.text, "files": files,
+                    results.append({"title": title, "text": res.text, "files": files, "notes": notes,
                                     "info": f"{res.chunks} parti · qualità {res.quality} · "
                                             f"lingua {res.language or 'n/d'}"
                                             + (" · rifinito con AI" if res.refined else "")})
@@ -201,6 +201,8 @@ if results:
 
     for idx, r in enumerate(results):
         with st.expander(f"{r['title']} — {r['info']}", expanded=len(results) == 1):
+            for note in r.get("notes", []):
+                (st.warning if note.startswith("⚠️") else st.info)(note)
             st.text_area("Testo", r["text"], height=300, key=f"txt_{idx}")
             cols = st.columns(max(1, len(r["files"])))
             for n, (col, (name, data)) in enumerate(zip(cols, r["files"].items())):
