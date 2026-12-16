@@ -203,8 +203,9 @@ if results:
         with st.expander(f"{r['title']} — {r['info']}", expanded=len(results) == 1):
             st.text_area("Testo", r["text"], height=300, key=f"txt_{idx}")
             cols = st.columns(max(1, len(r["files"])))
-            for col, (name, data) in zip(cols, r["files"].items()):
+            for n, (col, (name, data)) in enumerate(zip(cols, r["files"].items())):
                 ext = name.rsplit(".", 1)[-1]
-                col.download_button(f"⬇️ .{ext}", data, file_name=name,
+                label = "⬇️ originale" if name.endswith(" - originale.txt") else f"⬇️ .{ext}"
+                col.download_button(label, data, file_name=name,
                                     mime=mime.get(ext, "application/octet-stream"),
-                                    key=f"dl_{idx}_{ext}")
+                                    key=f"dl_{idx}_{n}")
