@@ -49,9 +49,19 @@ with st.sidebar:
         env_name = "GROQ_API_KEY" if engine == "groq" else "OPENAI_API_KEY"
         api_key = st.text_input(f"Chiave API ({env_name})", value=secret(env_name), type="password")
         if engine == "groq":
+            groq_models = {
+                "whisper-large-v3": "Large v3 – più preciso (consigliato)",
+                "whisper-large-v3-turbo": "Large v3 Turbo – più veloce",
+            }
+            model = st.selectbox("Modello Groq", list(groq_models), format_func=groq_models.get)
             st.caption("Chiave gratuita su console.groq.com → API Keys")
+        else:
+            model = "whisper-1"
 
-    lang_label = st.selectbox("Lingua dell'audio", list(LANGUAGES))
+    lang_label = st.selectbox(
+        "Lingua dell'audio", list(LANGUAGES), index=1,
+        help="Indicare la lingua giusta migliora molto la precisione (accenti, apostrofi).",
+    )
     quality = st.select_slider(
         "Qualità audio inviata al motore",
         options=["minima", "bassa", "media", "alta", "auto"], value="auto",
@@ -82,6 +92,12 @@ with tab_file:
     uploads = st.file_uploader(
         "Trascina qui uno o più file (mp3, wav, m4a, mp4, mov, mkv, ogg, opus, flac…)",
         accept_multiple_files=True,
+        key="uploader",
+    )
+    st.caption(
+        "📱 Dal telefono: se il file non compare dopo averlo scelto, selezionalo di nuovo. "
+        "⚡ Per file grandi è molto più veloce caricarli su Google Drive e incollare il link "
+        "nella scheda **Link**: il trasferimento avviene tra server, non dal tuo telefono."
     )
 with tab_link:
     links_text = st.text_area(
