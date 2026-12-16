@@ -17,15 +17,22 @@ def ts(sec: float, sep: str = ",", millis: bool = True) -> str:
     return f"{base}{sep}{int((sec % 1) * 1000):03d}" if millis else base
 
 
-def paragraphs(res: TranscriptResult, max_chars: int = 700) -> list[tuple[float, str]]:
-    """Raggruppa i segmenti in paragrafi (pausa lunga o testo troppo lungo)."""
+SENTENCE_END = (".", "?", "!", "…", ".\"", "?\"", "!\"")
+
+
+def paragraphs(res: TranscriptResult, target_chars: int = 700, hard_max: int = 2000) -> list[tuple[float, str]]:
+    """Raggruppa i segmenti in paragrafi, andando a capo solo a fine frase."""
     out: list[tuple[float, str]] = []
-    cur, start, prev_end = [], 0.0, None
+    cur: list[str] = []
+    start, prev_end = 0.0, None
     for s in res.segments:
-        gap = (s.start - prev_end) if prev_end is not None else 0
-        if cur and (gap > 2.0 or sum(len(t) for t in cur) > max_chars):
-            out.append((start, " ".join(cur)))
-            cur = []
+        if cur:
+            gap = s.start - (prev_end or s.start)
+            length = sum(len(t) for t in cur)
+            at_sentence_end = cur[-1].rstrip().endswith(SENTENCE_END)
+            if (at_sentence_end and (gap > 1.5 or length > target_chars)) or length > hard_max:
+                out.append((start, " ".join(cur)))
+                cur = []
         if not cur:
             start = s.start
         cur.append(s.text)
