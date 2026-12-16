@@ -16,7 +16,8 @@ from .pipeline import TranscriptResult
 from .transcriber import remove_loops, request_with_retry
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
-REFINE_MODEL = "llama-3.3-70b-versatile"
+# In ordine di preferenza: se uno ha esaurito il limite gratuito si passa al successivo.
+REFINE_MODELS = ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "llama-3.1-8b-instant"]
 BATCH_CHARS = 1500
 
 SYSTEM_PROMPT = """Sei un correttore di trascrizioni automatiche. Ricevi blocchi di testo \
@@ -67,24 +68,38 @@ def _batches(paras: list[tuple[float, str]]) -> list[list[int]]:
     return out
 
 
-def _call(api_key: str, user_text: str, max_tokens: int) -> str:
-    def send():
-        return requests.post(
-            GROQ_CHAT_URL,
-            headers={"Authorization": f"Bearer {api_key}"},
-            json={
-                "model": REFINE_MODEL,
-                "temperature": 0,
-                "max_tokens": max_tokens,
-                "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": user_text},
-                ],
-            },
-            timeout=180,
-        )
+class ModelUnavailable(Exception):
+    """Il modello non si può usare ora (limite giornaliero, rimosso, non abilitato)."""
 
-    return request_with_retry(send).json()["choices"][0]["message"]["content"]
+
+def _call(api_key: str, model: str, user_text: str, max_tokens: int) -> str:
+    body = {
+        "model": model,
+        "temperature": 0,
+        "max_tokens": max_tokens,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_text},
+        ],
+    }
+    if model.startswith("openai/gpt-oss"):
+        # modello "ragionante": poco ragionamento, più spazio per la risposta
+        body["reasoning_effort"] = "low"
+        body["max_tokens"] = max_tokens + 2000
+
+    def send():
+        return requests.post(GROQ_CHAT_URL, headers={"Authorization": f"Bearer {api_key}"},
+                             json=body, timeout=180)
+
+    try:
+        data = request_with_retry(send).json()
+    except RuntimeError as e:
+        msg = str(e)
+        if "giornaliero" in msg or any(c in msg for c in ("Errore API 400", "Errore API 403",
+                                                         "Errore API 404")):
+            raise ModelUnavailable(msg) from e
+        raise
+    return data["choices"][0]["message"].get("content") or ""
 
 
 def _parse(output: str, expected: list[int]) -> dict[int, str]:
@@ -103,45 +118,68 @@ def refine_result(
     api_key: str,
     progress: Callable[[float, str], None] | None = None,
 ) -> list[str]:
-    """Imposta res.refined con i paragrafi corretti. Restituisce eventuali avvisi."""
+    """Imposta res.refined con i paragrafi corretti.
+    Restituisce i messaggi da mostrare (riepilogo e avvisi)."""
     progress = progress or (lambda f, m: None)
     if not api_key:
-        return ["Rifinitura AI saltata: manca la chiave Groq."]
+        return ["⚠️ Rifinitura AI saltata: manca la chiave Groq."]
 
     paras = paragraphs(res, use_refined=False)
     refined: list[tuple[float, str]] = []
-    warnings: list[str] = []
+    notes: list[str] = []
+    models = list(REFINE_MODELS)
+    stats = {"corretti": 0, "scartati": 0, "non_elaborati": 0}
     batches = _batches(paras)
+
     for b, idxs in enumerate(batches):
         progress(b / len(batches), f"Rifinitura AI {b + 1} di {len(batches)}…")
-        # numerazione 1..n dentro al blocco
         user_text = "\n\n".join(f"⟦{n}⟧\n{paras[i][1]}" for n, i in enumerate(idxs, 1))
         chars = sum(len(paras[i][1]) for i in idxs)
-        try:
-            output = _call(api_key, user_text, max_tokens=min(8000, chars // 2 + 500))
-            fixed = _parse(output, list(range(1, len(idxs) + 1)))
-        except Exception as e:  # in caso di errore si tiene il testo originale
-            fixed = {}
-            msg = str(e)
-            if "giornaliero" in msg:
-                warnings.append("Limite giornaliero della rifinitura raggiunto: "
-                                "una parte del testo è rimasta non rifinita.")
-                # inutile insistere: il resto resta originale
-                for i in [x for bb in batches[b:] for x in bb]:
-                    refined.append(paras[i])
+        fixed: dict[int, str] = {}
+        while models:
+            try:
+                output = _call(api_key, models[0], user_text,
+                               max_tokens=min(8000, chars // 2 + 500))
+                fixed = _parse(output, list(range(1, len(idxs) + 1)))
                 break
-            warnings.append(f"Rifinitura non riuscita per una parte: {msg[:120]}")
+            except ModelUnavailable as e:
+                notes.append(f"⚠️ Modello {models[0]} non disponibile ({str(e)[:90]}).")
+                models.pop(0)
+                if models:
+                    notes.append(f"↪️ Passo al modello {models[0]}.")
+            except Exception as e:
+                notes.append(f"⚠️ Una parte non è stata rifinita: {str(e)[:120]}")
+                break
 
         for n, i in enumerate(idxs, 1):
             start, original = paras[i]
             new = fixed.get(n)
-            # sicurezza: se il testo cambia troppo di lunghezza, tieni l'originale
-            if not new or not _is_safe(original, new):
+            if not new:
+                stats["non_elaborati"] += 1
                 refined.append((start, original))
-                continue
-            for piece in re.split(r"\n\s*\n", new):
-                if piece.strip():
-                    refined.append((start, piece.strip()))
+            elif not _is_safe(original, new):
+                stats["scartati"] += 1
+                refined.append((start, original))
+            else:
+                stats["corretti"] += 1
+                for piece in re.split(r"\n\s*\n", new):
+                    if piece.strip():
+                        refined.append((start, piece.strip()))
+        if not models:
+            notes.append("⚠️ Tutti i modelli AI gratuiti hanno esaurito il limite di oggi: "
+                         "il resto del testo è rimasto non rifinito. Riprova domani.")
+            # i paragrafi rimanenti restano originali
+            for i in [x for bb in batches[b + 1:] for x in bb]:
+                stats["non_elaborati"] += 1
+                refined.append(paras[i])
+            break
+
     progress(1.0, "Rifinitura completata")
-    res.refined = refined
-    return warnings
+    res.refined = refined if stats["corretti"] else None
+    total = len(paras)
+    summary = (f"✨ Rifinitura AI: {stats['corretti']} paragrafi corretti su {total}")
+    if stats["scartati"]:
+        summary += f", {stats['scartati']} lasciati com'erano perché l'AI li cambiava troppo"
+    if stats["non_elaborati"]:
+        summary += f", {stats['non_elaborati']} non elaborati"
+    return [summary + "."] + notes
