@@ -14,6 +14,7 @@ from core.audio import ffmpeg_available
 from core.downloader import fetch
 from core.exporters import FORMATS, export_all
 from core.pipeline import JobOptions, transcribe_file
+from core.refine import refine_result
 from core.transcriber import ENGINES, LOCAL_MODELS
 
 st.set_page_config(page_title="TrascriviTutto", page_icon="🎙️", layout="wide")
@@ -57,6 +58,19 @@ with st.sidebar:
             st.caption("Chiave gratuita su console.groq.com → API Keys")
         else:
             model = "whisper-1"
+
+    st.divider()
+    refine_on = st.checkbox(
+        "✨ Rifinitura AI del testo", value=True,
+        help="Dopo la trascrizione un modello gratuito di Groq ricostruisce le parole tagliate, "
+             "corregge errori evidenti e la punteggiatura, senza cambiare il contenuto. "
+             "I sottotitoli (SRT/VTT) restano quelli originali.",
+    )
+    refine_key = api_key if engine == "groq" else ""
+    if refine_on and engine != "groq":
+        refine_key = st.text_input("Chiave Groq per la rifinitura", value=secret("GROQ_API_KEY"),
+                                   type="password")
+    st.divider()
 
     lang_label = st.selectbox(
         "Lingua dell'audio", list(LANGUAGES), index=1,
@@ -146,14 +160,22 @@ if st.button("▶️ Avvia trascrizione", type="primary",
             with st.status(f"🎧 {title}", expanded=True) as status:
                 bar = st.progress(0.0)
                 try:
+                    share = 0.75 if refine_on else 1.0
                     res = transcribe_file(
                         path, opts, title=title,
-                        progress=lambda f, m: bar.progress(min(max(f, 0.0), 1.0), text=m),
+                        progress=lambda f, m: bar.progress(min(max(f * share, 0.0), 1.0), text=m),
                     )
+                    if refine_on:
+                        for w in refine_result(
+                            res, refine_key,
+                            lambda f, m: bar.progress(min(max(0.75 + 0.25 * f, 0.0), 1.0), text=m),
+                        ):
+                            st.warning(w)
                     files = export_all(res, formats, timestamps)
                     results.append({"title": title, "text": res.text, "files": files,
                                     "info": f"{res.chunks} parti · qualità {res.quality} · "
-                                            f"lingua {res.language or 'n/d'}"})
+                                            f"lingua {res.language or 'n/d'}"
+                                            + (" · rifinito con AI" if res.refined else "")})
                     status.update(label=f"✅ {title}", state="complete", expanded=False)
                 except Exception as e:
                     status.update(label=f"❌ {title}", state="error")
