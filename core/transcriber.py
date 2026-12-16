@@ -25,6 +25,79 @@ LOCAL_MODELS = ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"]
 
 _model_cache: dict = {}
 
+# Breve testo d'esempio: aiuta Whisper con accenti, apostrofi e punteggiatura.
+PROMPTS = {
+    "it": "Ecco la trascrizione, con punteggiatura corretta, di una registrazione in italiano. "
+          "Perché, più, può, è, città, l'acqua, all'interno, dell'incendio, c'è, quell'estintore.",
+}
+
+
+def request_with_retry(send, attempts: int = 8) -> requests.Response:
+    """Esegue la richiesta; se il servizio è occupato aspetta e riprova."""
+    for attempt in range(attempts):
+        resp = send()
+        if resp.status_code == 200:
+            return resp
+        if resp.status_code in (429, 500, 502, 503, 504):
+            wait = resp.headers.get("retry-after")
+            try:
+                delay = float(wait) if wait else 5 * (2 ** attempt)
+            except ValueError:
+                delay = 5 * (2 ** attempt)
+            if delay > 300:
+                raise RuntimeError(
+                    "Limite giornaliero del piano gratuito raggiunto: riprova più tardi."
+                )
+            time.sleep(min(delay, 120))
+            continue
+        raise RuntimeError(f"Errore API {resp.status_code}: {resp.text[:300]}")
+    raise RuntimeError("Il servizio è sovraccarico, riprova più tardi.")
+
+
+def repair_segments(segs: list[Segment], full_text: str) -> list[Segment]:
+    """Se nei segmenti mancano pezzi di parola (es. 'dell' invece di "dell'acqua")
+    ma il testo intero è completo, ricostruisce i segmenti dal testo intero
+    mantenendo i tempi."""
+    from difflib import SequenceMatcher
+
+    seg_words: list[str] = []
+    first_idx: list[int] = []
+    for s in segs:
+        first_idx.append(len(seg_words))
+        seg_words.extend(s.text.split())
+    full_words = full_text.split()
+    if not seg_words or seg_words == full_words:
+        return segs
+    # ripara solo se il testo intero contiene davvero più caratteri
+    if len(full_text) <= len(" ".join(seg_words)):
+        return segs
+
+    jmap = [0] * (len(seg_words) + 1)
+    sm = SequenceMatcher(None, seg_words, full_words, autojunk=False)
+    if sm.ratio() < 0.6:  # troppo diversi: meglio non toccare nulla
+        return segs
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        for i in range(i1, i2):
+            if tag == "equal":
+                jmap[i] = j1 + (i - i1)
+            elif tag == "replace":
+                jmap[i] = j1 + (i - i1) * (j2 - j1) // (i2 - i1)
+            else:  # delete
+                jmap[i] = j1
+    jmap[len(seg_words)] = len(full_words)
+
+    bounds = [jmap[i] for i in first_idx] + [len(full_words)]
+    bounds[0] = 0
+    for k in range(1, len(bounds)):
+        bounds[k] = max(bounds[k], bounds[k - 1])
+    out = []
+    for k, s in enumerate(segs):
+        text = " ".join(full_words[bounds[k]:bounds[k + 1]]).strip()
+        out.append(Segment(s.start, s.end, text or s.text))
+    return out
+
+
+
 
 class LocalWhisper:
     """faster-whisper sul tuo computer/server: nessun limite di durata o di peso, nessun costo."""
@@ -43,9 +116,30 @@ class LocalWhisper:
             )
         return _model_cache[self.model_name]
 
+    @staticmethod
+    def _load_audio(path: Path):
+        """Decodifica con ffmpeg in 16 kHz mono float32 (evita incompatibilità di PyAV)."""
+        import subprocess
+
+        import numpy as np
+
+        from .audio import ffmpeg_bin
+
+        res = subprocess.run(
+            [ffmpeg_bin(), "-nostdin", "-loglevel", "error", "-i", str(path),
+             "-f", "s16le", "-ac", "1", "-ar", "16000", "-"],
+            capture_output=True,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"Lettura audio non riuscita: {res.stderr.decode(errors='replace')[-300:]}")
+        return np.frombuffer(res.stdout, np.int16).astype(np.float32) / 32768.0
+
     def transcribe(self, path: Path, language: str | None = None) -> tuple[list[Segment], str | None]:
+        audio = self._load_audio(path)
+        if audio.size == 0:
+            return [], language
         segments, info = self._model().transcribe(
-            str(path), language=language, beam_size=5, vad_filter=True
+            audio, language=language, beam_size=5, vad_filter=True
         )
         out = [Segment(s.start, s.end, s.text.strip()) for s in segments if s.text.strip()]
         return out, getattr(info, "language", language)
@@ -68,41 +162,31 @@ class OpenAICompatible:
         data = {"model": self.model, "response_format": "verbose_json", "temperature": "0"}
         if language:
             data["language"] = language
+            if language in PROMPTS:
+                data["prompt"] = PROMPTS[language]
         mime = self.MIME.get(path.suffix.lower(), "application/octet-stream")
 
-        resp = None
-        for attempt in range(8):
+        def send():
             with open(path, "rb") as fh:
-                resp = requests.post(
+                return requests.post(
                     f"{self.base_url}/audio/transcriptions",
                     headers={"Authorization": f"Bearer {self.api_key}"},
                     data=data,
                     files={"file": (path.name, fh, mime)},
                     timeout=900,
                 )
-            if resp.status_code == 200:
-                break
-            if resp.status_code in (429, 500, 502, 503, 504):
-                # limite di richieste raggiunto: aspetta e riprova
-                wait = resp.headers.get("retry-after")
-                try:
-                    delay = float(wait) if wait else 5 * (2 ** attempt)
-                except ValueError:
-                    delay = 5 * (2 ** attempt)
-                time.sleep(min(delay, 120))
-                continue
-            raise RuntimeError(f"Errore API {resp.status_code}: {resp.text[:300]}")
-        else:
-            raise RuntimeError("Il servizio è sovraccarico, riprova più tardi.")
 
-        j = resp.json()
+        j = request_with_retry(send).json()
         segs = [
             Segment(float(s["start"]), float(s["end"]), s["text"].strip())
             for s in (j.get("segments") or [])
             if s.get("text", "").strip()
         ]
-        if not segs and j.get("text"):
-            segs = [Segment(0.0, float(j.get("duration") or 0), j["text"].strip())]
+        full = (j.get("text") or "").strip()
+        if not segs and full:
+            segs = [Segment(0.0, float(j.get("duration") or 0), full)]
+        elif full:
+            segs = repair_segments(segs, full)
         return segs, j.get("language", language)
 
 

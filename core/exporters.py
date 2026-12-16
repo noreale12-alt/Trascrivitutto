@@ -20,8 +20,12 @@ def ts(sec: float, sep: str = ",", millis: bool = True) -> str:
 SENTENCE_END = (".", "?", "!", "…", ".\"", "?\"", "!\"")
 
 
-def paragraphs(res: TranscriptResult, target_chars: int = 700, hard_max: int = 2000) -> list[tuple[float, str]]:
-    """Raggruppa i segmenti in paragrafi, andando a capo solo a fine frase."""
+def paragraphs(res: TranscriptResult, target_chars: int = 700, hard_max: int = 2000,
+               use_refined: bool = True) -> list[tuple[float, str]]:
+    """Raggruppa i segmenti in paragrafi, andando a capo solo a fine frase.
+    Se c'è la rifinitura AI, restituisce quei paragrafi."""
+    if use_refined and res.refined:
+        return list(res.refined)
     out: list[tuple[float, str]] = []
     cur: list[str] = []
     start, prev_end = 0.0, None
@@ -89,6 +93,7 @@ def to_json(res: TranscriptResult, _ts: bool = True) -> bytes:
         "durata_secondi": round(res.duration, 2),
         "lingua": res.language,
         "testo": res.text,
+        "rifinito_con_ai": bool(res.refined),
         "segmenti": [
             {"inizio": round(s.start, 2), "fine": round(s.end, 2), "testo": s.text}
             for s in res.segments

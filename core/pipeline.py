@@ -32,9 +32,13 @@ class TranscriptResult:
     quality: str
     chunks: int
     segments: list[Segment] = field(default_factory=list)
+    # paragrafi corretti dalla rifinitura AI: [(inizio, testo), ...]
+    refined: list[tuple[float, str]] | None = None
 
     @property
     def text(self) -> str:
+        if self.refined:
+            return "\n\n".join(t for _s, t in self.refined)
         return " ".join(s.text for s in self.segments).strip()
 
 
