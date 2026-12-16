@@ -37,6 +37,10 @@ Puoi dividere un blocco molto lungo in più paragrafi lasciando una riga vuota.
 NON riassumere, NON togliere frasi o parole, NON aggiungere informazioni, NON ripetere frasi, \
 NON sostituire parole corrette con altre (es. non cambiare "sala" in "stalla"), NON cambiare lo stile parlato.
 Se non sei sicuro di una correzione, lascia il testo com'è.
+PAROLE TAGLIATE INCERTE: quando una parola è tagliata (es. "l", "dell", "quant", "perch") \
+e la parola giusta NON è assolutamente certa dalla frase stessa, scrivi la tua ipotesi \
+seguita da [?], per esempio "fuoriesce comunque l'acqua[?]" o "e quant'altro[?]". \
+Non inventare mai parole nuove che cambiano il contenuto (es. aggiungere "gas" a un elenco).
 ATTENZIONE AL SIGNIFICATO: non trasformare mai una parola nel suo contrario \
 (es. "incompestibile" è quasi certamente "un combustibile", NON "incombustibile"; \
 "infiammabile" resta "infiammabile"). Non sostituire una parola con un'altra solo \
@@ -252,7 +256,13 @@ def refine_result(
     if stats["non_elaborati"]:
         summary += f", {stats['non_elaborati']} non elaborati"
     flagged = sum(t.count("[⚠️ da verificare") for _s, t in refined)
+    guessed = sum(t.count("[?]") for _s, t in refined)
     if flagged:
-        notes.insert(0, f"⚠️ {flagged} parole segnate con [⚠️ da verificare]: l'AI potrebbe aver "
-                        "cambiato il significato. Controllale ascoltando l'audio.")
+        word = "parola segnata" if flagged == 1 else "parole segnate"
+        notes.insert(0, f"⚠️ {flagged} {word} con [⚠️ da verificare]: l'AI potrebbe aver "
+                        "cambiato il significato. Controlla ascoltando l'audio.")
+    if guessed:
+        word = "parola ricostruita" if guessed == 1 else "parole ricostruite"
+        notes.append(f"ℹ️ {guessed} {word} per ipotesi, segnate con [?]: nell'audio erano "
+                     "tagliate. Verificale se sono importanti.")
     return [summary + "."] + notes
