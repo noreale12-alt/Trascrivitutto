@@ -51,8 +51,8 @@ with st.sidebar:
         api_key = st.text_input(f"Chiave API ({env_name})", value=secret(env_name), type="password")
         if engine == "groq":
             groq_models = {
-                "whisper-large-v3": "Large v3 – più preciso (consigliato)",
-                "whisper-large-v3-turbo": "Large v3 Turbo – più veloce",
+                "whisper-large-v3-turbo": "Large v3 Turbo – consigliato",
+                "whisper-large-v3": "Large v3 – a volte salta frasi o ripete",
             }
             model = st.selectbox("Modello Groq", list(groq_models), format_func=groq_models.get)
             st.caption("Chiave gratuita su console.groq.com → API Keys")
